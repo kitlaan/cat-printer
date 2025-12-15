@@ -32,6 +32,8 @@ document.addEventListener('alpine:init', () => {
             }
         },
 
+        // TODO: move all this into the Printer class?
+
         async supportsBluetooth() {
             if (!navigator.bluetooth) {
                 return false;

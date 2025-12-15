@@ -47,15 +47,17 @@ function bytes(i, length = 1, big_endian = false) {
 }
 
 function canvasToBitmap(canvas, maxWidth) {
-    // resize image
+    // TODO: if wider than maxWidth, then scale down. if smaller than maxWidth, pad with zeros
+
+    // resize image by drawing the original canvas into a temporary of the proper size
     const tempCanvas = document.createElement('canvas');
     const tempCtx = tempCanvas.getContext('2d');
     tempCanvas.width = maxWidth;
     tempCanvas.height = Math.round((canvas.height / canvas.width) * maxWidth);
     tempCtx.drawImage(canvas, 0, 0, tempCanvas.width, tempCanvas.height);
 
+    // extract image data and convert to packed 1-bit-per-pixel rows
     const imageData = tempCtx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
-
     const rows = [];
     for (let y = 0; y < imageData.height; y++) {
         const bytesPerRow = Math.ceil(imageData.width / 8);
@@ -90,36 +92,7 @@ function canvasToBitmap(canvas, maxWidth) {
 }
 
 class Printer {
-    static #MTU = 60;
     static #Width = 384;
-
-    static #Command = {
-        DrawingMode: 0xbe, // TODO: "drawing mode"? 1-text, 0-image
-        GetDeviceState: 0xa3, // 0x00
-        GetDeviceInfo: 0xa8, // 0x00
-        UpdateDevice: 0xa9,
-        SetDpi: 0xa4,
-        Lattice: 0xa6, // 11-bytes, constants
-        Retract: 0xa0, // number of steps to retract
-        Feed: 0xa1, // number of steps to feed
-        Speed: 0xbd, // 0x19 for feeding blank; 0x23 for image
-        Energy: 0xaf, // 0x01 - 0xffff (higher=darker)
-        Bitmap: 0xa2, // line of bitmap data; 1-bit means draw
-    }
-
-    static #makePacket(cmd, payload) {
-        return new Uint8Array([
-            0x51, 0x78, cmd, 0x00,
-            payload.length & 0xff, payload.length >> 8,
-            ...payload,
-            crc8(payload),
-            0xff
-        ]);
-    }
-
-    async send(data) {
-        this.tx.writeValueWithoutResponse(data);
-    }
 
     /**
      * 
@@ -135,118 +108,198 @@ class Printer {
         this.tx = tx;
         this.rx = rx;
 
-        this.energy = 12000;
-
         this.state = {
             has_paper: null,
-            cover_open: null,
-            overheat: null,
-            low_power: null,
-            paused: null,
-            busy: null,
         };
     }
 
     // Call this before doing any printing
     prepare() {
         console.log('Preparing printer...', this);
-        this.RequestDeviceState();
-        console.log('Setting DPI and starting lattice mode...');
-        this.SetDpi(0x33);
-        this.StartLattice();
+        this.send(Printer.#GetDeviceState());
+        console.log('Setting DPI (0x33) and starting lattice mode...');
+        this.send(Printer.#SetDpi(0x33));
+        this.send(Printer.#StartLattice());
     }
 
     // Call this after finishing, before disconnect
     finish() {
-        this.EndLattice();
-        this.RequestDeviceState();
+        this.send(Printer.#EndLattice());
+        this.send(Printer.#GetDeviceState());
     }
 
     queryState() {
-        this.RequestDeviceState();
+        this.send(Printer.#GetDeviceState());
     }
 
     feedPaper(lines) {
-        this.FeedPaper(lines);
+        if (lines === 0) {
+            return;
+        }
+
+        const fn = lines > 0 ? Printer.#FeedPaper : Printer.#RetractPaper;
+        lines = Math.abs(lines);
+
+        this.send(Printer.#SetSpeed(0x19));
+        while (lines > 0) {
+            const to_feed = Math.min(lines, 0xFF);
+            this.send(fn(to_feed));
+            lines -= to_feed;
+        }
     }
 
-    bitmap(canvas) {
+    bitmap(canvas, text_mode = false) {
+        console.assert(text_mode === true || text_mode === false, 'bitmap: invalid mode value: ', text_mode);
+
         var image;
         if (canvas instanceof HTMLCanvasElement) {
             image = canvasToBitmap(canvas, Printer.#Width);
-            console.log('Converted canvas to bitmap:', image);
         }
 
         if (image && image.length > 0) {
-            this.send(Printer.#makePacket(Printer.#Command.Energy, bytes(this.energy, 2)));
-            this.send(Printer.#makePacket(Printer.#Command.DrawingMode, bytes(0x00)));
-            this.send(Printer.#makePacket(Printer.#Command.Speed, bytes(0x23)));
-
+            this.send(Printer.#SetEnergy(12000));
+            this.send(Printer.#SetDrawingMode(text_mode ? 0x01 : 0x00));
+            this.send(Printer.#SetSpeed(0x23));
             for (const line of image) {
-                const invertedLine = line.map(b => reverseBits(b));
-                this.send(Printer.#makePacket(Printer.#Command.Bitmap, invertedLine));
+                this.send(Printer.#Bitmap(line.map(b => reverseBits(b))));
             }
         }
     }
 
+    // TODO: do we want a pre-canned feedPaper that knows how much to clear the cutter?
+    // TODO: multi command transmits... queue?
     // TODO: maybe a background task to do writes?
+
+    async send(data) {
+        this.tx.writeValueWithoutResponse(data);
+    }
 
     handleIncomingData(data) {
         console.debug('Printer RX:', data);
 
-        if (data[2] === Printer.#Command.GetDeviceState) {
-            let state = data[6];
+        // Device State Response
+        if (data[2] === 0xA3) {
+            const state = data[6];
 
             this.state.has_paper = (state & 0x01) === 0;
-            this.state.cover_open = (state & 0x02) !== 0;
-            this.state.overheat = (state & 0x04) !== 0;
-            this.state.low_power = (state & 0x08) !== 0;
-            this.state.paused = (state & 0x10) !== 0;
-            this.state.busy = (state & 0x80) !== 0;
+
+            // Reverse engineering notes have, but I've never seen these:
+            // cover_open = (state & 0x02) !== 0;
+            // overheat = (state & 0x04) !== 0;
+            // low_power = (state & 0x08) !== 0;
+            // paused = (state & 0x10) !== 0;
+            // busy = (state & 0x80) !== 0;
 
             console.log('Printer state updated:', this.state);
         }
     }
 
-    /*
-    UpdateDevice = 0xa9,
-    Retract = 0xa0,
-    */
+    static #MTU = 60;
 
-    RequestDeviceInfo() {
-        this.send(Printer.#makePacket(Printer.#Command.GetDeviceInfo, bytes(0x00)));
+    static #Command = {
+        UpdateDevice: 0xa9,
     }
 
-    RequestDeviceState() {
-        this.send(Printer.#makePacket(Printer.#Command.GetDeviceState, bytes(0x00)));
+    static #MakePacket(cmd, payload) {
+        console.assert(cmd >= 0x00 && cmd <= 0xFF, 'MakePacket: cmd out of range: ', cmd);
+        console.assert(payload instanceof Uint8Array, 'MakePacket: payload is not Uint8Array: ', payload);
+        return new Uint8Array([
+            0x51, 0x78, // magic numbers
+            cmd, 0x00, // command (2-byte LE). we only use 1-byte commands, so high byte is always 0
+            payload.length & 0xff, payload.length >> 8, // data length (2-byte LE)
+            ...payload, // data payload itself (variable-byte)
+            crc8(payload), // CRC-8 of data payload (1-byte)
+            0xff // end byte
+        ]);
     }
 
-    FeedPaper(lines) {
-        this.send(Printer.#makePacket(Printer.#Command.Speed, bytes(0x19)));
-        while (lines > 0) {
-            // Max 255 lines at a time
-            const to_feed = Math.min(lines, 0xff);
-            this.send(Printer.#makePacket(Printer.#Command.Feed, bytes(to_feed, 2)));
-            lines -= to_feed;
-        }
+    // Command: 0xA0
+    // Payload: 2-byte; number of lines to retract
+    static #RetractPaper(lines) {
+        console.assert(lines >= 0 && lines <= 0xFFFF, 'RetractPaper: lines out of range: ', lines);
+        return Printer.#MakePacket(0xA0, bytes(lines, 2));
     }
 
-    SetDpi(dpi) {
-        this.send(Printer.#makePacket(Printer.#Command.SetDpi, bytes(dpi)));
+    // Command: 0xA1
+    // Payload: 2-byte; number of lines to feed
+    static #FeedPaper(lines) {
+        console.assert(lines >= 0 && lines <= 0xFFFF, 'FeedPaper: lines out of range: ', lines);
+        return Printer.#MakePacket(0xA1, bytes(lines, 2));
     }
 
-    StartLattice() {
-        this.send(Printer.#makePacket(
-            Printer.#Command.Lattice,
+    // Command: 0xA2
+    // Payload: variable-length; 1-bit per pixel packed
+    static #Bitmap(data) {
+        console.assert(data instanceof Uint8Array, 'Bitmap: data is not Uint8Array: ', data);
+        return Printer.#MakePacket(0xA2, data);
+    }
+
+    // Command: 0xA3
+    // Payload: 1-byte magic constant
+    static #GetDeviceState() {
+        return Printer.#MakePacket(0xA3, bytes(0x00));
+    }
+
+    // Command: 0xA4
+    // Payload: 1-byte; ???
+    //
+    // Notes: MX05 emperically show no difference sending different values here.
+    // Everyone should just use 0x33 (gb01print's magic value) until otherwise proven.
+    static #SetDpi(dpi) {
+        console.assert(dpi === 0x33, 'SetDpi: unsupported dpi value: ', dpi);
+        return Printer.#MakePacket(0xA4, bytes(dpi, 1));
+    }
+
+    // Command: 0xA6
+    // Payload: 11-byte magic constant
+    static #StartLattice() {
+        return Printer.#MakePacket(
+            0xA6,
             new Uint8Array([0xaa, 0x55, 0x17, 0x38, 0x44, 0x5f, 0x5f, 0x5f, 0x44, 0x38, 0x2c])
-        ));
+        );
     }
 
-    EndLattice() {
-        this.send(Printer.#makePacket(
-            Printer.#Command.Lattice,
+    // Command: 0xA6
+    // Payload: 11-byte magic constant
+    static #EndLattice() {
+        return Printer.#MakePacket(
+            0xA6,
             new Uint8Array([0xaa, 0x55, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x17])
-        ));
+        );
     }
 
+    // Command: 0xA8
+    // Payload: 1-byte magic constant
+    static #GetDeviceInfo() {
+        return Printer.#MakePacket(0xA8, bytes(0x00));
+    }
+
+    // Command: 0xAF
+    // Payload: 2-byte; 0x0001 - 0xFFFF (higher is darker)
+    //
+    // Notes: MX05 doesn't show appreciable difference between energy values;
+    // possibly 2 settings: darkish (0x0100-0xFF00) versus lightish (0x0000-0x00FF)
+    static #SetEnergy(energy) {
+        console.assert(energy >= 0x0001 && energy <= 0xFFFF, 'SetEnergy: energy out of range: ', energy);
+        return Printer.#MakePacket(0xAF, bytes(energy, 2));
+    }
+
+    // Command: 0xBD
+    // Payload: 1-byte constant
+    //  * 0x19 for feeding blank
+    //  * 0x23 for image
+    static #SetSpeed(speed) {
+        console.assert(speed === 0x19 || speed === 0x23, 'SetSpeed: invalid speed value: ', speed);
+        return Printer.#MakePacket(0xBD, bytes(speed, 1));
+    }
+
+    // Command: 0xBE
+    // Payload: 1-byte constant
+    //  * 0x00 for image (uses energy value?)
+    //  * 0x01 for text (forces max energy?)
+    static #SetDrawingMode(mode) {
+        console.assert(mode === 0x00, 'SetDrawingMode: invalid mode value: ', mode);
+        // TODO: when do we use text mode?
+        return Printer.#MakePacket(0xBE, bytes(mode, 1));
+    }
 };

@@ -21,12 +21,12 @@
                     <h3>Printer State:</h3>
                     <ul>
                         <li>Has Paper: <span x-text="printer?.state.has_paper"></span></li>
-                        <li>Cover Open: <span x-text="printer?.state.cover_open"></span></li>
                     </ul>
                 </div>
                 <div x-show="printer">
                     <button @click="printer.queryState()">Get Device Info</button>
-                    <button @click="printer.feedPaper(5)">Feed Paper</button>
+                    <button @click="printer.feedPaper(10)">Feed Paper +10</button>
+                    <button @click="printer.feedPaper(-10)">Retract Paper -10</button>
                     <button @click="printer.bitmap($refs.canvas)">Print Drawing</button>
                 </div>
                 <div>
