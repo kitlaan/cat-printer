@@ -31,11 +31,10 @@
                 </div>
                 <div>
                     <canvas x-ref="canvas" width="384" height="50"
-                        style="border: 1px solid black"
-                        @mousedown="startDrawing"
-                        @mousemove="draw"
-                        @mouseup="stopDrawing"
-                        @mouseout="stopDrawing"
+                        style="border: 1px solid black; touch-action: none"
+                        @pointerdown="startDrawing"
+                        @pointermove="draw"
+                        @pointerup="stopDrawing"
                     ></canvas>
                 </div>
             </div>

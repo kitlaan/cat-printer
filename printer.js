@@ -114,25 +114,25 @@ class Printer {
     }
 
     // Call this before doing any printing
-    prepare() {
+    async prepare() {
         console.log('Preparing printer...', this);
-        this.send(Printer.#GetDeviceState());
+        await this.send(Printer.#GetDeviceState());
         console.log('Setting DPI (0x33) and starting lattice mode...');
-        this.send(Printer.#SetDpi(0x33));
-        this.send(Printer.#StartLattice());
+        await this.send(Printer.#SetDpi(0x33));
+        await this.send(Printer.#StartLattice());
     }
 
     // Call this after finishing, before disconnect
-    finish() {
-        this.send(Printer.#EndLattice());
-        this.send(Printer.#GetDeviceState());
+    async finish() {
+        await this.send(Printer.#EndLattice());
+        await this.send(Printer.#GetDeviceState());
     }
 
-    queryState() {
-        this.send(Printer.#GetDeviceState());
+    async queryState() {
+        await this.send(Printer.#GetDeviceState());
     }
 
-    feedPaper(lines) {
+    async feedPaper(lines) {
         if (lines === 0) {
             return;
         }
@@ -140,15 +140,20 @@ class Printer {
         const fn = lines > 0 ? Printer.#FeedPaper : Printer.#RetractPaper;
         lines = Math.abs(lines);
 
-        this.send(Printer.#SetSpeed(0x19));
+        let cmds = [];
+
+        cmds.push(Printer.#SetSpeed(0x19));
         while (lines > 0) {
             const to_feed = Math.min(lines, 0xFF);
-            this.send(fn(to_feed));
+            cmds.push(fn(to_feed));
             lines -= to_feed;
         }
+
+        // TODO: example of multi-command send, which enforces sequential (non-interleave)
+        await this.send(cmds);
     }
 
-    bitmap(canvas, text_mode = false) {
+    async bitmap(canvas, text_mode = false) {
         console.assert(text_mode === true || text_mode === false, 'bitmap: invalid mode value: ', text_mode);
 
         var image;
@@ -157,11 +162,11 @@ class Printer {
         }
 
         if (image && image.length > 0) {
-            this.send(Printer.#SetEnergy(12000));
-            this.send(Printer.#SetDrawingMode(text_mode ? 0x01 : 0x00));
-            this.send(Printer.#SetSpeed(0x23));
+            await this.send(Printer.#SetEnergy(12000));
+            await this.send(Printer.#SetDrawingMode(text_mode ? 0x01 : 0x00));
+            await this.send(Printer.#SetSpeed(0x23));
             for (const line of image) {
-                this.send(Printer.#Bitmap(line.map(b => reverseBits(b))));
+                await this.send(Printer.#Bitmap(line.map(b => reverseBits(b))));
             }
         }
     }
@@ -171,7 +176,16 @@ class Printer {
     // TODO: maybe a background task to do writes?
 
     async send(data) {
-        this.tx.writeValueWithoutResponse(data);
+        // TODO: this returns a promise; we should probably await it or something
+        // if we're queuing commands, definitely
+        if (Array.isArray(data)) {
+            for (const cmd of data) {
+                await this.tx.writeValueWithoutResponse(cmd);
+            }
+        }
+        else {
+            await this.tx.writeValueWithoutResponse(data);
+        }
     }
 
     handleIncomingData(data) {

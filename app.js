@@ -18,15 +18,17 @@ document.addEventListener('alpine:init', () => {
 
             const canvas = this.$refs.canvas;
             const ctx = canvas.getContext('2d');
+
             ctx.moveTo(event.offsetX, event.offsetY);
         },
-        stopDrawing() {
+        stopDrawing(event) {
             this.isDrawing = false;
         },
         draw(event) {
             if (this.isDrawing) {
                 const canvas = this.$refs.canvas;
                 const ctx = canvas.getContext('2d');
+
                 ctx.lineTo(event.offsetX, event.offsetY);
                 ctx.stroke();
             }
@@ -45,13 +47,20 @@ document.addEventListener('alpine:init', () => {
         async connect() {
             if (!this.device) {
                 try {
-                    const devices = await navigator.bluetooth.getDevices();
-                    if (devices.length > 0) {
-                        // There should only be one...
-                        console.log('Found previously granted devices:', devices);
-                        this.device = devices[0];
+                    if (navigator.bluetooth.getDevices) {
+                        const devices = await navigator.bluetooth.getDevices();
+                        if (devices.length > 0) {
+                            // There should only be one...
+                            console.log('Found previously granted devices:', devices);
+                            this.device = devices[0];
+                        }
                     }
-                    else {
+                }
+                catch (error) {
+                    console.log('Error during getDevices:', error);
+                }
+                if (!this.device) {
+                    try {
                         console.log('Searching for device...');
                         const device = await navigator.bluetooth.requestDevice({
                             filters: [
@@ -63,7 +72,11 @@ document.addEventListener('alpine:init', () => {
                         console.log('Device found:', device);
                         this.device = device;
                     }
-
+                    catch (error) {
+                        console.error('Error during device discovery:', error);
+                    }
+                }
+                if (this.device) {
                     this.onDeviceDisconnected = () => {
                         console.log('Device disconnected');
                         this.server = null;
@@ -71,9 +84,6 @@ document.addEventListener('alpine:init', () => {
                     };
 
                     this.device.addEventListener('gattserverdisconnected', this.onDeviceDisconnected);
-                }
-                catch (error) {
-                    console.error('Error during device discovery:', error);
                 }
             }
 
