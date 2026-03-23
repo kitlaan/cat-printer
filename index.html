@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Cat Printer</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Courier+Prime:wght@400;700&family=Press+Start+2P&family=Permanent+Marker&display=swap" rel="stylesheet">
     <script defer src="printer.js"></script>
     <script defer src="app.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
@@ -108,6 +110,10 @@
                                             <option value="sans-serif">Sans-serif</option>
                                             <option value="serif">Serif</option>
                                             <option value="monospace">Monospace</option>
+                                            <option value="Anton, sans-serif">Anton (Impact)</option>
+                                            <option value="'Courier Prime', monospace">Courier Prime</option>
+                                            <option value="'Press Start 2P', monospace">Press Start 2P</option>
+                                            <option value="'Permanent Marker', cursive">Permanent Marker</option>
                                         </select>
                                         <input type="number" min="8" max="72" style="width:60px;"
                                             x-model.number="module.fontSize"

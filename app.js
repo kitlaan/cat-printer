@@ -141,13 +141,15 @@ document.addEventListener('alpine:init', () => {
             ctx.fillRect(0, 0, 384, 50);
         },
 
-        renderText(module) {
+        async renderText(module) {
             const canvas = module.canvas;
             if (!canvas) return;
 
             const W = 384, pad = 8;
             const fontSize = Math.max(8, Math.min(72, module.fontSize || 20));
             const font = `${module.fontWeight || 'normal'} ${fontSize}px ${module.fontFamily || 'sans-serif'}`;
+
+            try { await document.fonts.load(font); } catch (e) { /* system font, ignore */ }
             const lineH = fontSize * 1.4;
 
             // Measure on a temporary canvas to avoid affecting canvas state before resize
@@ -169,7 +171,7 @@ document.addEventListener('alpine:init', () => {
                 lines.push(cur);
             }
 
-            const totalH = Math.max(50, Math.min(1024, Math.ceil((lines.length - 1) * lineH + fontSize + pad * 2)));
+            const totalH = Math.min(1024, Math.ceil((lines.length - 1) * lineH + fontSize + pad * 2));
             canvas.width = W;
             canvas.height = totalH;
 
