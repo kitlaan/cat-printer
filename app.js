@@ -1,6 +1,5 @@
 document.addEventListener('alpine:init', () => {
 
-    // Cat Printer BLE Service/Characteristic UUIDs
     const CAT_ADVERT_SERVICE = 0xaf30;
     const CAT_PRINT_SERVICE = 0xae30;
     const CAT_PRINT_TX_CHARACTERISTIC = 0xae01;
@@ -10,39 +9,225 @@ document.addEventListener('alpine:init', () => {
         device: null,
         server: null,
         printer: null,
+        supportsBluetooth: false,
+        modules: [],
+        _nextId: 1,
 
-        isDrawing: false,
+        async init() {
+            if (!navigator.bluetooth) return;
+            this.supportsBluetooth = await navigator.bluetooth.getAvailability();
+        },
 
-        startDrawing(event) {
-            this.isDrawing = true;
+        // ── Module management ────────────────────────────────────────────────
 
-            const canvas = this.$refs.canvas;
+        addModule(type) {
+            const base = { id: this._nextId++, type, canvas: null };
+            if (type === 'draw')  this.modules.push({ ...base, height: 150, isDrawing: false });
+            if (type === 'text')  this.modules.push({ ...base, text: '', fontFamily: 'sans-serif', fontSize: 20, fontWeight: 'normal', align: 'left' });
+            if (type === 'image') this.modules.push({ ...base, dither: true, _src: null });
+        },
+
+        removeModule(index) {
+            this.modules.splice(index, 1);
+        },
+
+        moveUp(index) {
+            if (index <= 0) return;
+            const item = this.modules.splice(index, 1)[0];
+            this.modules.splice(index - 1, 0, item);
+            // Text and image modules re-render from stored data after DOM update.
+            // Draw modules rely on Alpine's keyed (:key) DOM reuse to preserve canvas pixels.
+            this.$nextTick(() => {
+                for (const m of this.modules) {
+                    if (m.type === 'text') this.renderText(m);
+                    if (m.type === 'image' && m._src) this._applyImage(m);
+                }
+            });
+        },
+
+        moveDown(index) {
+            if (index >= this.modules.length - 1) return;
+            const item = this.modules.splice(index, 1)[0];
+            this.modules.splice(index + 1, 0, item);
+            this.$nextTick(() => {
+                for (const m of this.modules) {
+                    if (m.type === 'text') this.renderText(m);
+                    if (m.type === 'image' && m._src) this._applyImage(m);
+                }
+            });
+        },
+
+        // ── Draw module ──────────────────────────────────────────────────────
+
+        initDrawCanvas(module, canvas) {
+            module.canvas = canvas;
+            canvas.width = 384;
+            canvas.height = module.height;
             const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = 'black';
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+        },
 
-            ctx.moveTo(event.offsetX, event.offsetY);
+        resizeDrawCanvas(module, newHeight) {
+            const canvas = module.canvas;
+            if (!canvas) return;
+            const tmp = document.createElement('canvas');
+            tmp.width = canvas.width;
+            tmp.height = canvas.height;
+            tmp.getContext('2d').drawImage(canvas, 0, 0);
+            module.height = newHeight;
+            canvas.height = newHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = 'black';
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            ctx.drawImage(tmp, 0, 0);
         },
-        stopDrawing(event) {
-            this.isDrawing = false;
+
+        clearDrawCanvas(module) {
+            const canvas = module.canvas;
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
         },
-        draw(event) {
-            if (this.isDrawing) {
-                const canvas = this.$refs.canvas;
+
+        startDrawing(event, module) {
+            event.preventDefault();
+            module.isDrawing = true;
+            const canvas = module.canvas;
+            const ctx = canvas.getContext('2d');
+            const scale = canvas.width / canvas.getBoundingClientRect().width;
+            ctx.beginPath();
+            ctx.moveTo(event.offsetX * scale, event.offsetY * scale);
+        },
+
+        stopDrawing(event, module) {
+            module.isDrawing = false;
+        },
+
+        draw(event, module) {
+            if (!module.isDrawing) return;
+            event.preventDefault();
+            const canvas = module.canvas;
+            const ctx = canvas.getContext('2d');
+            const scale = canvas.width / canvas.getBoundingClientRect().width;
+            ctx.lineTo(event.offsetX * scale, event.offsetY * scale);
+            ctx.stroke();
+        },
+
+        // ── Text module ──────────────────────────────────────────────────────
+
+        initTextCanvas(module, canvas) {
+            module.canvas = canvas;
+            canvas.width = 384;
+            canvas.height = 50;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, 384, 50);
+        },
+
+        renderText(module) {
+            const canvas = module.canvas;
+            if (!canvas) return;
+
+            const W = 384, pad = 8;
+            const fontSize = Math.max(8, Math.min(72, module.fontSize || 20));
+            const font = `${module.fontWeight || 'normal'} ${fontSize}px ${module.fontFamily || 'sans-serif'}`;
+            const lineH = fontSize * 1.4;
+
+            // Measure on a temporary canvas to avoid affecting canvas state before resize
+            const tmpCtx = document.createElement('canvas').getContext('2d');
+            tmpCtx.font = font;
+            const lines = [];
+            for (const para of (module.text || '').split('\n')) {
+                if (!para) { lines.push(''); continue; }
+                let cur = '';
+                for (const word of para.split(' ')) {
+                    const test = cur ? cur + ' ' + word : word;
+                    if (tmpCtx.measureText(test).width > W - pad * 2 && cur) {
+                        lines.push(cur);
+                        cur = word;
+                    } else {
+                        cur = test;
+                    }
+                }
+                lines.push(cur);
+            }
+
+            const totalH = Math.max(50, Math.min(1024, Math.ceil(lines.length * lineH + pad * 2)));
+            canvas.width = W;
+            canvas.height = totalH;
+
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, W, totalH);
+            ctx.font = font;  // must re-set after canvas resize clears state
+            ctx.fillStyle = 'black';
+            ctx.textBaseline = 'top';
+            ctx.textAlign = module.align || 'left';
+            const x = module.align === 'center' ? W / 2
+                     : module.align === 'right'  ? W - pad
+                     : pad;
+            lines.forEach((line, i) => ctx.fillText(line, x, pad + i * lineH));
+        },
+
+        // ── Image module ─────────────────────────────────────────────────────
+
+        initImageCanvas(module, canvas) {
+            module.canvas = canvas;
+            canvas.width = 0;
+            canvas.height = 0;
+        },
+
+        loadImage(event, module) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = e => {
+                module._src = e.target.result;
+                this._applyImage(module);
+            };
+            reader.readAsDataURL(file);
+        },
+
+        rerenderImage(module) {
+            if (module._src) this._applyImage(module);
+        },
+
+        _applyImage(module) {
+            const img = new Image();
+            img.onload = () => {
+                const canvas = module.canvas;
+                if (!canvas) return;
+                const W = 384;
+                const H = Math.round((img.naturalHeight / img.naturalWidth) * W);
+                canvas.width = W;
+                canvas.height = H;
                 const ctx = canvas.getContext('2d');
-
-                ctx.lineTo(event.offsetX, event.offsetY);
-                ctx.stroke();
-            }
+                ctx.drawImage(img, 0, 0, W, H);
+                module.dither ? floydSteinberg(ctx, W, H) : applyThreshold(ctx, W, H);
+            };
+            img.src = module._src;
         },
 
-        // TODO: move all this into the Printer class?
+        // ── Print ────────────────────────────────────────────────────────────
 
-        async supportsBluetooth() {
-            if (!navigator.bluetooth) {
-                return false;
-            }
-
-            return await navigator.bluetooth.getAvailability();
+        async printAll() {
+            if (!this.printer) return;
+            const canvases = this.modules.map(m => m.canvas).filter(c => c && c.width > 0 && c.height > 0);
+            if (!canvases.length) return;
+            await this.printer.bitmap(combineCanvases(canvases, 384));
         },
+
+        // ── BLE connection ───────────────────────────────────────────────────
 
         async connect() {
             if (!this.device) {
@@ -50,40 +235,27 @@ document.addEventListener('alpine:init', () => {
                     if (navigator.bluetooth.getDevices) {
                         const devices = await navigator.bluetooth.getDevices();
                         if (devices.length > 0) {
-                            // There should only be one...
                             console.log('Found previously granted devices:', devices);
                             this.device = devices[0];
                         }
                     }
-                }
-                catch (error) {
-                    console.log('Error during getDevices:', error);
-                }
+                } catch (e) { console.log('getDevices error:', e); }
+
                 if (!this.device) {
                     try {
-                        console.log('Searching for device...');
-                        const device = await navigator.bluetooth.requestDevice({
-                            filters: [
-                                { services: [ CAT_ADVERT_SERVICE ] },
-                            ],
-                            optionalServices: [ CAT_PRINT_SERVICE ],
+                        this.device = await navigator.bluetooth.requestDevice({
+                            filters: [{ services: [CAT_ADVERT_SERVICE] }],
+                            optionalServices: [CAT_PRINT_SERVICE],
                         });
-
-                        console.log('Device found:', device);
-                        this.device = device;
-                    }
-                    catch (error) {
-                        console.error('Error during device discovery:', error);
-                    }
+                    } catch (e) { console.error('requestDevice error:', e); }
                 }
+
                 if (this.device) {
-                    this.onDeviceDisconnected = () => {
+                    this.device.addEventListener('gattserverdisconnected', () => {
                         console.log('Device disconnected');
                         this.server = null;
                         this.printer = null;
-                    };
-
-                    this.device.addEventListener('gattserverdisconnected', this.onDeviceDisconnected);
+                    });
                 }
             }
 
@@ -96,27 +268,18 @@ document.addEventListener('alpine:init', () => {
                     const service = await server.getPrimaryService(CAT_PRINT_SERVICE);
                     const [tx, rx] = await Promise.all([
                         service.getCharacteristic(CAT_PRINT_TX_CHARACTERISTIC),
-                        service.getCharacteristic(CAT_PRINT_RX_CHARACTERISTIC)
+                        service.getCharacteristic(CAT_PRINT_RX_CHARACTERISTIC),
                     ]);
 
                     this.printer = new Printer(this.device, this.server, tx, rx);
-
-                    this.onMessage = (event) => {
-                        const data = event.target.value;
-                        const message = new Uint8Array(data.buffer);
-                        this.printer.handleIncomingData(message);
-                    };
-
-                    rx.addEventListener('characteristicvaluechanged', this.onMessage);
+                    rx.addEventListener('characteristicvaluechanged', e => {
+                        this.printer.handleIncomingData(new Uint8Array(e.target.value.buffer));
+                    });
                     await rx.startNotifications();
-                    console.log('Notifications started on RX characteristic.');
-
-                    this.printer.prepare();
-                } catch (error) {
-                    console.error('Error during device connection:', error);
-                    if (this.server) {
-                        this.server.disconnect();
-                    }
+                    await this.printer.prepare();
+                } catch (e) {
+                    console.error('Connection error:', e);
+                    if (this.server) this.server.disconnect();
                     this.server = null;
                     this.printer = null;
                 }
@@ -125,12 +288,9 @@ document.addEventListener('alpine:init', () => {
 
         async disconnect() {
             if (this.server) {
-                console.log('Disconnecting from device...');
-                if (this.printer) {
-                    this.printer.finish();
-                }
+                if (this.printer) await this.printer.finish();
                 this.server.disconnect();
-                // callback will handle state update
+                // gattserverdisconnected callback handles state reset
             }
         },
     }));

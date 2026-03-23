@@ -7,36 +7,161 @@
     <script defer src="printer.js"></script>
     <script defer src="app.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: sans-serif; max-width: 500px; margin: 0 auto; padding: 12px; }
+
+        .ble-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+        .ble-status { font-size: 13px; color: #666; }
+
+        .module { border: 1px solid #ccc; border-radius: 6px; margin-bottom: 10px; }
+        .module-header {
+            display: flex; align-items: center; gap: 6px;
+            padding: 6px 10px; background: #f0f0f0;
+            border-radius: 6px 6px 0 0; border-bottom: 1px solid #ccc;
+        }
+        .module-label { font-size: 12px; font-weight: bold; text-transform: uppercase; color: #555; flex: 1; }
+        .module-header button { padding: 2px 7px; font-size: 13px; }
+        .module-body { padding: 10px; }
+
+        .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+        .row label { font-size: 13px; display: flex; align-items: center; gap: 4px; }
+
+        canvas { display: block; border: 1px solid #ddd; max-width: 100%; }
+
+        select, input[type=number] { font-size: 14px; padding: 2px 4px; }
+        textarea { width: 100%; font-size: 14px; padding: 6px; resize: vertical; }
+        input[type=file] { font-size: 13px; }
+
+        .add-bar { display: flex; gap: 8px; margin: 4px 0 12px; }
+        .print-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+    </style>
 </head>
 <body>
     <div x-data="app">
+
+        <template x-if="!supportsBluetooth">
+            <p>Bluetooth not supported in this browser.</p>
+        </template>
+
         <template x-if="supportsBluetooth">
             <div>
-                <div>
-                    <button @click="connect" x-bind:disabled="server">Connect</button>
-                    <button @click="disconnect" x-bind:disabled="!server">Disconnect</button>
+
+                <!-- BLE controls -->
+                <div class="ble-bar">
+                    <button @click="connect" :disabled="!!server">Connect</button>
+                    <button @click="disconnect" :disabled="!server">Disconnect</button>
+                    <span class="ble-status" x-show="printer">
+                        Paper: <span x-text="printer?.state.has_paper === null ? '?' : printer?.state.has_paper ? 'yes' : 'no'"></span>
+                    </span>
                 </div>
-                <br/>
-                <div x-show="printer">
-                    <h3>Printer State:</h3>
-                    <ul>
-                        <li>Has Paper: <span x-text="printer?.state.has_paper"></span></li>
-                    </ul>
+
+                <!-- Module list -->
+                <template x-for="(module, index) in modules" :key="module.id">
+                    <div class="module">
+                        <div class="module-header">
+                            <span class="module-label" x-text="module.type"></span>
+                            <button @click="moveUp(index)" :disabled="index === 0" title="Move up">↑</button>
+                            <button @click="moveDown(index)" :disabled="index === modules.length - 1" title="Move down">↓</button>
+                            <button @click="removeModule(index)" title="Remove">✕</button>
+                        </div>
+                        <div class="module-body">
+
+                            <!-- ── Draw module ── -->
+                            <template x-if="module.type === 'draw'">
+                                <div>
+                                    <div class="row">
+                                        <label>
+                                            Height:
+                                            <input type="range" min="50" max="512" step="10"
+                                                :value="module.height"
+                                                @input="resizeDrawCanvas(module, parseInt($event.target.value))">
+                                        </label>
+                                        <span style="font-size:12px; color:#666;" x-text="module.height + 'px'"></span>
+                                        <button @click="clearDrawCanvas(module)">Clear</button>
+                                    </div>
+                                    <canvas
+                                        width="384"
+                                        height="150"
+                                        style="touch-action: none; cursor: crosshair;"
+                                        x-init="initDrawCanvas(module, $el)"
+                                        @pointerdown="startDrawing($event, module)"
+                                        @pointermove="draw($event, module)"
+                                        @pointerup="stopDrawing($event, module)"
+                                        @pointerleave="stopDrawing($event, module)"
+                                    ></canvas>
+                                </div>
+                            </template>
+
+                            <!-- ── Text module ── -->
+                            <template x-if="module.type === 'text'">
+                                <div>
+                                    <div class="row">
+                                        <select x-model="module.fontFamily" @change="renderText(module)">
+                                            <option value="sans-serif">Sans-serif</option>
+                                            <option value="serif">Serif</option>
+                                            <option value="monospace">Monospace</option>
+                                        </select>
+                                        <input type="number" min="8" max="72" style="width:60px;"
+                                            x-model.number="module.fontSize"
+                                            @input="renderText(module)">
+                                        <select x-model="module.fontWeight" @change="renderText(module)">
+                                            <option value="normal">Normal</option>
+                                            <option value="bold">Bold</option>
+                                        </select>
+                                        <select x-model="module.align" @change="renderText(module)">
+                                            <option value="left">Left</option>
+                                            <option value="center">Center</option>
+                                            <option value="right">Right</option>
+                                        </select>
+                                    </div>
+                                    <textarea rows="3" placeholder="Enter text..."
+                                        x-model="module.text"
+                                        @input="renderText(module)"
+                                    ></textarea>
+                                    <canvas
+                                        style="margin-top: 6px;"
+                                        x-init="initTextCanvas(module, $el)"
+                                    ></canvas>
+                                </div>
+                            </template>
+
+                            <!-- ── Image module ── -->
+                            <template x-if="module.type === 'image'">
+                                <div>
+                                    <div class="row">
+                                        <input type="file" accept="image/*" @change="loadImage($event, module)">
+                                        <label>
+                                            <input type="checkbox" x-model="module.dither" @change="rerenderImage(module)">
+                                            Dither
+                                        </label>
+                                    </div>
+                                    <canvas
+                                        x-init="initImageCanvas(module, $el)"
+                                        x-show="module._src"
+                                    ></canvas>
+                                </div>
+                            </template>
+
+                        </div>
+                    </div>
+                </template>
+
+                <!-- Add module buttons -->
+                <div class="add-bar">
+                    <button @click="addModule('draw')">+ Drawing</button>
+                    <button @click="addModule('text')">+ Text</button>
+                    <button @click="addModule('image')">+ Image</button>
                 </div>
-                <div x-show="printer">
-                    <button @click="printer.queryState()">Get Device Info</button>
-                    <button @click="printer.feedPaper(10)">Feed Paper +10</button>
-                    <button @click="printer.feedPaper(-10)">Retract Paper -10</button>
-                    <button @click="printer.bitmap($refs.canvas)">Print Drawing</button>
+
+                <!-- Print controls -->
+                <div class="print-bar" x-show="printer">
+                    <button @click="printAll()" :disabled="modules.length === 0">Print All</button>
+                    <button @click="printer.feedPaper(10)">Feed +10</button>
+                    <button @click="printer.feedPaper(-10)">Retract -10</button>
+                    <button @click="printer.queryState()">Query State</button>
                 </div>
-                <div>
-                    <canvas x-ref="canvas" width="384" height="50"
-                        style="border: 1px solid black; touch-action: none"
-                        @pointerdown="startDrawing"
-                        @pointermove="draw"
-                        @pointerup="stopDrawing"
-                    ></canvas>
-                </div>
+
             </div>
         </template>
     </div>

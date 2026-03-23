@@ -46,6 +46,63 @@ function bytes(i, length = 1, big_endian = false) {
     return result;
 }
 
+function floydSteinberg(ctx, width, height) {
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const data = imageData.data;
+    const gray = new Float32Array(width * height);
+    for (let i = 0; i < width * height; i++) {
+        gray[i] = 0.299 * data[i*4] + 0.587 * data[i*4+1] + 0.114 * data[i*4+2];
+    }
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const idx = y * width + x;
+            const old = gray[idx];
+            const nv = old < 128 ? 0 : 255;
+            const err = old - nv;
+            gray[idx] = nv;
+            if (x + 1 < width)              gray[idx + 1]         += err * 7 / 16;
+            if (y + 1 < height) {
+                if (x > 0)                  gray[idx + width - 1] += err * 3 / 16;
+                                            gray[idx + width]     += err * 5 / 16;
+                if (x + 1 < width)          gray[idx + width + 1] += err * 1 / 16;
+            }
+        }
+    }
+    for (let i = 0; i < width * height; i++) {
+        const v = gray[i] < 128 ? 0 : 255;
+        data[i*4] = data[i*4+1] = data[i*4+2] = v;
+        data[i*4+3] = 255;
+    }
+    ctx.putImageData(imageData, 0, 0);
+}
+
+function applyThreshold(ctx, width, height) {
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const data = imageData.data;
+    for (let i = 0; i < data.length; i += 4) {
+        const v = (0.299 * data[i] + 0.587 * data[i+1] + 0.114 * data[i+2]) < 128 ? 0 : 255;
+        data[i] = data[i+1] = data[i+2] = v;
+        data[i+3] = 255;
+    }
+    ctx.putImageData(imageData, 0, 0);
+}
+
+function combineCanvases(canvases, width) {
+    const totalHeight = canvases.reduce((h, c) => h + c.height, 0);
+    const out = document.createElement('canvas');
+    out.width = width;
+    out.height = totalHeight;
+    const ctx = out.getContext('2d');
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, width, totalHeight);
+    let y = 0;
+    for (const c of canvases) {
+        ctx.drawImage(c, 0, y, width, c.height);
+        y += c.height;
+    }
+    return out;
+}
+
 function canvasToBitmap(canvas, maxWidth) {
     // TODO: if wider than maxWidth, then scale down. if smaller than maxWidth, pad with zeros
 
