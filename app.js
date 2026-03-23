@@ -22,9 +22,9 @@ document.addEventListener('alpine:init', () => {
 
         addModule(type) {
             const base = { id: this._nextId++, type, canvas: null };
-            if (type === 'draw')  this.modules.push({ ...base, height: 150, isDrawing: false });
+            if (type === 'draw')  this.modules.push({ ...base, height: 150, brushSize: 2, isDrawing: false });
             if (type === 'text')  this.modules.push({ ...base, text: '', fontFamily: 'sans-serif', fontSize: 20, fontWeight: 'normal', align: 'left' });
-            if (type === 'image') this.modules.push({ ...base, dither: true, _src: null });
+            if (type === 'image') this.modules.push({ ...base, dither: true, invert: false, _src: null });
         },
 
         removeModule(index) {
@@ -66,10 +66,7 @@ document.addEventListener('alpine:init', () => {
             const ctx = canvas.getContext('2d');
             ctx.fillStyle = 'white';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = 'black';
-            ctx.lineJoin = 'round';
-            ctx.lineCap = 'round';
+            this._applyBrush(ctx, module);
         },
 
         resizeDrawCanvas(module, newHeight) {
@@ -84,11 +81,20 @@ document.addEventListener('alpine:init', () => {
             const ctx = canvas.getContext('2d');
             ctx.fillStyle = 'white';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.lineWidth = 2;
+            this._applyBrush(ctx, module);
+            ctx.drawImage(tmp, 0, 0);
+        },
+
+        _applyBrush(ctx, module) {
+            ctx.lineWidth = module.brushSize;
             ctx.strokeStyle = 'black';
             ctx.lineJoin = 'round';
             ctx.lineCap = 'round';
-            ctx.drawImage(tmp, 0, 0);
+        },
+
+        setBrushSize(module, size) {
+            module.brushSize = size;
+            if (module.canvas) this._applyBrush(module.canvas.getContext('2d'), module);
         },
 
         clearDrawCanvas(module) {
@@ -104,6 +110,7 @@ document.addEventListener('alpine:init', () => {
             module.isDrawing = true;
             const canvas = module.canvas;
             const ctx = canvas.getContext('2d');
+            this._applyBrush(ctx, module);
             const scale = canvas.width / canvas.getBoundingClientRect().width;
             ctx.beginPath();
             ctx.moveTo(event.offsetX * scale, event.offsetY * scale);
@@ -162,7 +169,7 @@ document.addEventListener('alpine:init', () => {
                 lines.push(cur);
             }
 
-            const totalH = Math.max(50, Math.min(1024, Math.ceil(lines.length * lineH + pad * 2)));
+            const totalH = Math.max(50, Math.min(1024, Math.ceil((lines.length - 1) * lineH + fontSize + pad * 2)));
             canvas.width = W;
             canvas.height = totalH;
 
@@ -214,6 +221,7 @@ document.addEventListener('alpine:init', () => {
                 const ctx = canvas.getContext('2d');
                 ctx.drawImage(img, 0, 0, W, H);
                 module.dither ? floydSteinberg(ctx, W, H) : applyThreshold(ctx, W, H);
+                if (module.invert) applyInvert(ctx, W, H);
             };
             img.src = module._src;
         },

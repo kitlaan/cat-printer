@@ -78,6 +78,13 @@
                                                 @input="resizeDrawCanvas(module, parseInt($event.target.value))">
                                         </label>
                                         <span style="font-size:12px; color:#666;" x-text="module.height + 'px'"></span>
+                                        <label>
+                                            Brush:
+                                            <input type="range" min="1" max="20" step="1"
+                                                :value="module.brushSize"
+                                                @input="setBrushSize(module, parseInt($event.target.value))">
+                                        </label>
+                                        <span style="font-size:12px; color:#666;" x-text="module.brushSize + 'px'"></span>
                                         <button @click="clearDrawCanvas(module)">Clear</button>
                                     </div>
                                     <canvas
@@ -134,6 +141,10 @@
                                         <label>
                                             <input type="checkbox" x-model="module.dither" @change="rerenderImage(module)">
                                             Dither
+                                        </label>
+                                        <label>
+                                            <input type="checkbox" x-model="module.invert" @change="rerenderImage(module)">
+                                            Invert
                                         </label>
                                     </div>
                                     <canvas
